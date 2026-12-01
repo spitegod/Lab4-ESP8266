@@ -194,7 +194,7 @@ class PollingServer(MicroPyServer):
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind((self._host, self._port))
         self._sock.listen(1)
-        self._sock.settimeout(0.3)
+        self._sock.settimeout(0.02)
         print("Server started on port", self._port)
         while True:
             try:
@@ -294,9 +294,11 @@ server.add_route("/status", handler_status)
 
 # ------------------------- запуск -------------------------
 def run():
+    global _last_dht
     set_servo(ANGLE_CLOSED)
     set_leds()
     read_dht()  # чтобы на странице сразу были данные, а не "--"
+    _last_dht = time.ticks_ms()  # следующий опрос не раньше DHT_PERIOD_MS
     print("Variant 10: window security system")
     try:
         import network
