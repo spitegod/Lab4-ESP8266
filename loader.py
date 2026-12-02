@@ -1,16 +1,22 @@
-import sys, os, re, json, shutil, tempfile, subprocess, threading, queue
+import sys, os, re, json, shutil, tempfile, subprocess, threading, queue, time
 from pathlib import Path
 if len(sys.argv)>2 and sys.argv[1]=='--worker':
     sys.stdout = open(sys.argv[2], 'w', encoding='utf-8', buffering=1)
     sys.stderr = sys.stdout
     sys.argv=sys.argv[3:]
-    if sys.argv[0]=='esptool':
-        import esptool
-        esptool.main()
-    else:
-        from mpremote.main import main
-        main()
+    try:
+        if sys.argv[0]=='esptool':
+            import esptool
+            esptool.main()
+        else:
+            from mpremote.main import main
+            raise SystemExit(main())
+    except Exception:
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        raise SystemExit(1)
     raise SystemExit
+
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 from serial.tools import list_ports
@@ -117,13 +123,23 @@ class App:
     ssid=self.ssid.get();password=self.password.get();self.busy=True
     threading.Thread(target=self.worker,args=(action,port,p,fw,cfg,ssid,password),daemon=True).start()
  def command(self,*args):
-    with tempfile.TemporaryDirectory() as td:
-     log_path=str(Path(td)/'worker.log')
-     cmd=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,__file__])+['--worker',log_path]+list(args)
-     env=os.environ.copy();env['PYTHONIOENCODING']='utf-8';env['PYTHONUTF8']='1'
-     run=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-     if Path(log_path).exists(): self.msg(Path(log_path).read_text(encoding='utf-8',errors='replace'))
-    if run.returncode:raise RuntimeError('Команда завершилась с ошибкой '+str(run.returncode))
+    attempts = 3 if args[0] == 'mpremote' else 1
+    for attempt in range(attempts):
+     with tempfile.TemporaryDirectory() as td:
+      log_path=str(Path(td)/'worker.log')
+      cmd=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,__file__])+['--worker',log_path]+list(args)
+      env=os.environ.copy();env['PYTHONIOENCODING']='utf-8';env['PYTHONUTF8']='1'
+      run=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+      output=Path(log_path).read_text(encoding='utf-8',errors='replace') if Path(log_path).exists() else ''
+      if output: self.msg(output)
+     if not run.returncode: return
+     if 'could not enter raw repl' in output.lower() and attempt+1 < attempts:
+      self.msg('Плата пока не ответила на запрос MicroPython. Повторная попытка через 4 секунды...')
+      time.sleep(4)
+      continue
+     if 'could not enter raw repl' in output.lower():
+      raise RuntimeError('MicroPython не ответил. Отключите плату от USB, отсоедините внешние провода (особенно D3), подключите снова, подождите 20 секунд и нажмите «Загрузить файлы». Закройте Serial Monitor и Thonny.')
+     raise RuntimeError('Команда завершилась с ошибкой '+str(run.returncode))
  def worker(self,action,port,p,fw,cfg,ssid,password):
   try:
    self.msg('Операция: '+action+'; порт '+port)
@@ -131,6 +147,8 @@ class App:
    if action=='flash':
     self.command('esptool','--chip','esp8266','--port',port,'erase-flash')
     self.command('esptool','--chip','esp8266','--port',port,'--baud','460800','write-flash','--flash-size','detect','0',str(fw))
+    self.msg('Ожидание запуска MicroPython после прошивки (10 секунд)...')
+    time.sleep(10)
    if action in ('upload','flash'):
     with tempfile.TemporaryDirectory() as temp:
      t=Path(temp);boot=(p/'boot.py').read_text(encoding='utf-8-sig');main=(p/'main.py').read_text(encoding='utf-8-sig')
