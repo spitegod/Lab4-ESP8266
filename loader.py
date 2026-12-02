@@ -3,12 +3,21 @@ from pathlib import Path
 if len(sys.argv)>2 and sys.argv[1]=='--worker':
     sys.stdout = open(sys.argv[2], 'w', encoding='utf-8', buffering=1)
     sys.stderr = sys.stdout
-    sys.argv=sys.argv[3:]
+    wait_ready = float(sys.argv[3])
+    sys.argv=sys.argv[4:]
     try:
         if sys.argv[0]=='esptool':
             import esptool
             esptool.main()
         else:
+            if wait_ready:
+                from mpremote.transport_serial import SerialTransport
+                original_enter = SerialTransport.enter_raw_repl
+                def enter_after_boot(self, *args, **kwargs):
+                    time.sleep(wait_ready)
+                    kwargs['timeout_overall'] = 45
+                    return original_enter(self, *args, **kwargs)
+                SerialTransport.enter_raw_repl = enter_after_boot
             from mpremote.main import main
             raise SystemExit(main())
     except Exception:
@@ -122,12 +131,12 @@ class App:
     if action=='flash' and not messagebox.askyesno('Внимание','Флеш-память платы будет полностью стёрта. Продолжить?'):return
     ssid=self.ssid.get();password=self.password.get();self.busy=True
     threading.Thread(target=self.worker,args=(action,port,p,fw,cfg,ssid,password),daemon=True).start()
- def command(self,*args):
+ def command(self,*args,wait_ready=0):
     attempts = 3 if args[0] == 'mpremote' else 1
     for attempt in range(attempts):
      with tempfile.TemporaryDirectory() as td:
       log_path=str(Path(td)/'worker.log')
-      cmd=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,__file__])+['--worker',log_path]+list(args)
+      cmd=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,__file__])+['--worker',log_path,str(wait_ready)]+list(args)
       env=os.environ.copy();env['PYTHONIOENCODING']='utf-8';env['PYTHONUTF8']='1'
       run=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
       output=Path(log_path).read_text(encoding='utf-8',errors='replace') if Path(log_path).exists() else ''
@@ -159,11 +168,13 @@ class App:
      (t/'boot.py').write_text(boot,encoding='utf-8');(t/'main.py').write_text(main,encoding='utf-8')
      for f in ['micropyserver.py','utils.py']:shutil.copy2(p/f,t/f)
      for f in ['boot.py','main.py','micropyserver.py','utils.py']:
-      self.msg('Загрузка '+f+' ...');self.command('mpremote','connect',port,'fs','cp',str(t/f),':'+f)
+      if f == 'boot.py': self.msg('Ожидание запуска платы и подключения Wi-Fi — до 25 секунд...')
+      self.msg('Загрузка '+f+' ...');self.command('mpremote','connect',port,'resume','fs','cp',str(t/f),':'+f,wait_ready=25 if f == 'boot.py' else 1)
      self.command('mpremote','connect',port,'reset')
     self.msg('Готово. Для получения адреса дождитесь подключения и нажмите «Показать IP».')
    if action=='ip':
-    self.command('mpremote','connect',port,'exec','import network; w=network.WLAN(network.STA_IF); print("Connected:", w.isconnected(), "IP:", w.ifconfig()[0])')
+    self.msg('Ожидание запуска платы и подключения Wi-Fi — до 25 секунд...')
+    self.command('mpremote','connect',port,'resume','exec','import network; w=network.WLAN(network.STA_IF); print("Connected:", w.isconnected(), "IP:", w.ifconfig()[0])',wait_ready=25)
     self.command('mpremote','connect',port,'reset')
     self.msg('Плата перезапущена; веб-сервер снова запустится после подключения к Wi-Fi.')
    if action=='check': self.msg('Порт и чип ответили. Проверка не подтверждает работоспособность датчиков.')
