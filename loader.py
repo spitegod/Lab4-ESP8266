@@ -138,7 +138,10 @@ class App:
       log_path=str(Path(td)/'worker.log')
       cmd=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,__file__])+['--worker',log_path,str(wait_ready)]+list(args)
       env=os.environ.copy();env['PYTHONIOENCODING']='utf-8';env['PYTHONUTF8']='1'
-      run=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+      try:
+       run=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),timeout=80 if args[0] == 'mpremote' else None)
+      except subprocess.TimeoutExpired:
+       raise RuntimeError('Плата не ответила за 80 секунд. Закройте загрузчик, отключите плату от USB, затем подключите снова. Для диагностики проверьте вывод платы в Thonny или Serial Monitor.')
       output=Path(log_path).read_text(encoding='utf-8',errors='replace') if Path(log_path).exists() else ''
       if output: self.msg(output)
      if not run.returncode: return
